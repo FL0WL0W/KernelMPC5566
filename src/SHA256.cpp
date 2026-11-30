@@ -107,8 +107,6 @@ namespace Kernel
 
 	void SHA256::Update(const volatile std::uint8_t* data, std::size_t length)
 	{
-		if (data == nullptr)
-			return;
 		_byteCount += length;
 		while (length-- != 0U)
 		{

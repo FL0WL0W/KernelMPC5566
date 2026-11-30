@@ -14,7 +14,7 @@ if(E200_LLVM_BOOTSTRAP AND NOT in_compiler_check AND NOT llvm_ready)
     execute_process(
         COMMAND "${CMAKE_COMMAND}"
             -S "${CMAKE_CURRENT_LIST_DIR}/cmake/llvm-bootstrap"
-            -B "${E200_LLVM_ROOT}/llvm-bootstrap"
+            -B "${CMAKE_BINARY_DIR}/_deps/llvm-bootstrap"
             -G "Unix Makefiles"
             -DCMAKE_TOOLCHAIN_FILE:FILEPATH=
             "-DFETCHCONTENT_BASE_DIR:PATH=${E200_LLVM_ROOT}"
