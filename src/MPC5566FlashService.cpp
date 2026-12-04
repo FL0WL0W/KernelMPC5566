@@ -120,20 +120,20 @@ namespace
 namespace E78
 {
 	void MPC5566FlashService::SendNegative(
-		const EmbeddedIOServices::communication_send_callback_t& send,
+		EmbeddedIOServices::ICommunicationService *sendService,
 		std::uint8_t code) const
 	{
 		const std::uint8_t response[] = {0x7FU, 0x31U, code};
-		send(response, sizeof(response));
+		sendService->Send(response, sizeof(response));
 	}
 
 	void MPC5566FlashService::SendPending()
 	{
-		SendNegative(_send, 0x78U);
+		SendNegative(_sendService, 0x78U);
 	}
 
 	void MPC5566FlashService::SendEraseStatus(
-		const EmbeddedIOServices::communication_send_callback_t& send,
+		EmbeddedIOServices::ICommunicationService *sendService,
 		std::uint8_t block,
 		EraseStatus status) const
 	{
@@ -145,12 +145,12 @@ namespace E78
 			block,
 			static_cast<std::uint8_t>(status),
 		};
-		send(response, sizeof(response));
+		sendService->Send(response, sizeof(response));
 	}
 
 	void MPC5566FlashService::QueueErase(
 		std::uint8_t block,
-		const EmbeddedIOServices::communication_send_callback_t& send)
+		EmbeddedIOServices::ICommunicationService *sendService)
 	{
 		for (std::size_t offset = 0U; offset < _eraseQueueCount; ++offset)
 		{
@@ -161,7 +161,7 @@ namespace E78
 				(_operation == Operation::EraseStart ||
 				 _operation == Operation::EraseWait);
 			SendEraseStatus(
-				send,
+				sendService,
 				block,
 				active ? EraseStatus::Running : EraseStatus::Queued);
 			return;
@@ -169,16 +169,16 @@ namespace E78
 
 		if (_eraseQueueCount == BlockCount)
 		{
-			SendEraseStatus(send, block, EraseStatus::Failed);
+			SendEraseStatus(sendService, block, EraseStatus::Failed);
 			return;
 		}
 		const std::size_t tail =
 			(_eraseQueueHead + _eraseQueueCount) % BlockCount;
 		_eraseQueue[tail].Block = block;
 		_eraseQueue[tail].Sequence = _nextOperationSequence++;
-		_eraseQueue[tail].Send = send;
+		_eraseQueue[tail].SendService = sendService;
 		++_eraseQueueCount;
-		SendEraseStatus(send, block, EraseStatus::Queued);
+		SendEraseStatus(sendService, block, EraseStatus::Queued);
 	}
 
 	void MPC5566FlashService::BeginNextErase(std::uint32_t now)
@@ -188,7 +188,7 @@ namespace E78
 		_lastPendingTime = now;
 		_operation = Operation::EraseStart;
 		SendEraseStatus(
-			_eraseQueue[_eraseQueueHead].Send,
+			_eraseQueue[_eraseQueueHead].SendService,
 			_blockIndex,
 			EraseStatus::Running);
 	}
@@ -196,8 +196,8 @@ namespace E78
 	void MPC5566FlashService::CompleteQueuedErase(EraseStatus status)
 	{
 		EraseRequest& request = _eraseQueue[_eraseQueueHead];
-		SendEraseStatus(request.Send, request.Block, status);
-		request.Send = EmbeddedIOServices::communication_send_callback_t();
+		SendEraseStatus(request.SendService, request.Block, status);
+		request.SendService = nullptr;
 		_eraseQueueHead = (_eraseQueueHead + 1U) % BlockCount;
 		--_eraseQueueCount;
 		_operation = Operation::Idle;
@@ -240,12 +240,12 @@ namespace E78
 			_response[recordOffset + 9U + i] =
 				_hashCache[_inventoryNextBlock][i];
 
-		_send(_response, sizeof(_response));
+		_sendService->Send(_response, sizeof(_response));
 		++_inventoryNextBlock;
 		_lastPendingTime = 0U;
 		if (_inventoryNextBlock == BlockCount)
 		{
-			_send = EmbeddedIOServices::communication_send_callback_t();
+			_sendService = nullptr;
 			_inventoryActive = false;
 		}
 	}
@@ -648,7 +648,7 @@ namespace E78
 		std::uint16_t routineIdentifier,
 		const std::uint8_t* optionRecord,
 		std::size_t optionRecordLength,
-		const EmbeddedIOServices::communication_send_callback_t& send)
+		EmbeddedIOServices::ICommunicationService *sendService)
 	{
 		if (routineIdentifier != InventoryRoutineIdentifier &&
 			routineIdentifier != EraseRoutineIdentifier)
@@ -656,7 +656,7 @@ namespace E78
 
 		if (subFunction != 0x01U)
 		{
-			SendNegative(send, 0x12U);
+			SendNegative(sendService, 0x12U);
 			return true;
 		}
 
@@ -664,16 +664,16 @@ namespace E78
 		{
 			if (optionRecordLength != 0U)
 			{
-				SendNegative(send, 0x13U);
+				SendNegative(sendService, 0x13U);
 				return true;
 			}
 			if (_inventoryActive || _operation != Operation::Idle ||
 				_eraseQueueCount != 0U || _activeProgram.Data != nullptr)
 			{
-				SendNegative(send, 0x21U);
+				SendNegative(sendService, 0x21U);
 				return true;
 			}
-			_send = send;
+			_sendService = sendService;
 			StartInventory();
 			return true;
 		}
@@ -681,10 +681,10 @@ namespace E78
 		if (optionRecord == nullptr || optionRecordLength != 1U ||
 			optionRecord[0] >= BlockCount)
 		{
-			SendNegative(send, optionRecordLength == 1U ? 0x31U : 0x13U);
+			SendNegative(sendService, optionRecordLength == 1U ? 0x31U : 0x13U);
 			return true;
 		}
-		QueueErase(optionRecord[0], send);
+		QueueErase(optionRecord[0], sendService);
 		return true;
 	}
 
@@ -716,7 +716,7 @@ namespace E78
 				if (_operation == Operation::EraseStart ||
 					_operation == Operation::EraseWait)
 					SendEraseStatus(
-						_eraseQueue[_eraseQueueHead].Send,
+						_eraseQueue[_eraseQueueHead].SendService,
 						_eraseQueue[_eraseQueueHead].Block,
 						EraseStatus::Running);
 			}

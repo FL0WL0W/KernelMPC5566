@@ -98,13 +98,13 @@ extern "C" int main()
 			std::uint16_t routineIdentifier,
 			const std::uint8_t* optionRecord,
 			std::size_t optionRecordLength,
-			const communication_send_callback_t& send) {
+			ICommunicationService *sendService) {
 			return flashService.HandleRoutineControl(
 				subFunction,
 				routineIdentifier,
 				optionRecord,
 				optionRecordLength,
-				send);
+				sendService);
 		});
 	(void)uds;
 

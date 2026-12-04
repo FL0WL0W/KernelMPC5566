@@ -34,7 +34,7 @@ namespace E78
 		{
 			std::uint8_t Block = 0U;
 			std::uint32_t Sequence = 0U;
-			EmbeddedIOServices::communication_send_callback_t Send;
+			EmbeddedIOServices::ICommunicationService* SendService;
 		};
 
 		struct ProgramRequest
@@ -63,7 +63,7 @@ namespace E78
 		};
 
 		Operation _operation = Operation::Idle;
-		EmbeddedIOServices::communication_send_callback_t _send;
+		EmbeddedIOServices::ICommunicationService *_sendService;
 		Kernel::SHA256 _sha256;
 		std::uint8_t _response[InventoryResponseLength] = {};
 		std::uint8_t _hashCache[BlockCount][32U] = {};
@@ -91,16 +91,16 @@ namespace E78
 		std::uint32_t _nextOperationSequence = 0U;
 
 		void SendNegative(
-			const EmbeddedIOServices::communication_send_callback_t& send,
+			EmbeddedIOServices::ICommunicationService *sendService,
 			std::uint8_t code) const;
 		void SendPending();
 		void SendEraseStatus(
-			const EmbeddedIOServices::communication_send_callback_t& send,
+			EmbeddedIOServices::ICommunicationService *sendService,
 			std::uint8_t block,
 			EraseStatus status) const;
 		void QueueErase(
 			std::uint8_t block,
-			const EmbeddedIOServices::communication_send_callback_t& send);
+			EmbeddedIOServices::ICommunicationService *sendService);
 		void BeginNextErase(std::uint32_t now);
 		void CompleteQueuedErase(EraseStatus status);
 		void StartInventory();
@@ -125,7 +125,7 @@ namespace E78
 			std::uint16_t routineIdentifier,
 			const std::uint8_t* optionRecord,
 			std::size_t optionRecordLength,
-			const EmbeddedIOServices::communication_send_callback_t& send);
+			EmbeddedIOServices::ICommunicationService *sendService);
 		bool QueueWrite(
 			std::uint32_t address,
 			const std::uint8_t* data,
