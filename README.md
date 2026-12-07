@@ -6,6 +6,41 @@ The kernel is volatile. Resetting or power-cycling the ECU returns control to th
 
 While running, the kernel services both the MPC core watchdog and the ON20845-007 companion watchdog.
 
+## SRAM initialization at entry
+
+Startup services the core watchdog before accessing RAM. Before creating a stack
+frame or running C++ constructors, it initializes ECC for the linker-defined
+runtime RAM (heap, stack and the gap between them) and BSS. Each iteration uses
+`stmw r30,0(r5)` with two zero registers at an 8-byte-aligned address, producing
+a complete 64-bit write; the core watchdog is serviced throughout the loop.
+BSS and the end of initialized data are aligned to ECC doubleword boundaries.
+Downloaded code, initialized data and SRAM outside these owned ranges are
+preserved. BAM supplies ECC for the downloaded image itself. The existing BAM
+cache-inhibited SRAM mapping is assumed for cold-start initialization.
+
+The kernel explicitly restores CAN-A pad routing (SIU PCR83/PCR84) before
+initializing FlexCAN. BAM returns these pins to GPIO before executing uploaded
+code, so controller initialization alone cannot transmit the ready response.
+E78 also configures the DSPI-D companion-ASIC pads from the stock board setup.
+
+This permits startup after a BAM kernel-only download without transferring
+zero-filled heap/stack/BSS bytes. The entry address and RAM allocation remain
+unchanged. This change does not establish whether the external watchdog is
+enabled on a particular ECU, or its allowable download time.
+
+After building, verify the linked instructions and upload binary with:
+
+```bash
+python3 scripts/verify-startup.py build/MPC5566-Release/firmware.elf
+```
+
+The check starts with poisoned, ECC-uninitialized runtime RAM and executes the
+startup instructions through the first stack store. It checks aligned full-width
+initialization, image preservation, watchdog service, bounds and an empty ECC
+range. It models memory-access rules, not hardware caches or peripheral timing;
+bench validation is still required.
+
+
 ## Safety
 
 - Use a stable, current-limited power supply.

@@ -10,6 +10,10 @@ MEMORY
     SRAM      (rw)  : ORIGIN = 0x40008000, LENGTH = 48K
 }
 
+/* Initialize only kernel-owned RAM; retain stock-loader state elsewhere. */
+__ECC_RAM_START = ORIGIN(SRAM);
+__ECC_RAM_END = ORIGIN(SRAM) + LENGTH(SRAM);
+
 SECTIONS
 {
     .startup : ALIGN(4)
@@ -45,6 +49,9 @@ SECTIONS
     .data : ALIGN(4)
     {
         *(.data .data.* .sdata .sdata.*)
+        /* Include the final ECC doubleword in the downloaded image. */
+        . = ALIGN(8);
+        __IMAGE_END = .;
     } > SRAM_CODE
 
     .bss (NOLOAD) : ALIGN(16)
@@ -52,6 +59,7 @@ SECTIONS
         __BSS_START = .;
         *(.bss .bss.* .sbss .sbss.* .sbss2 .sbss2.*)
         *(COMMON)
+        . = ALIGN(8);
         __BSS_END = .;
     } > SRAM_CODE
     __BSS_SIZE = __BSS_END - __BSS_START;
@@ -81,3 +89,11 @@ SECTIONS
 
 ASSERT(__HEAP_END <= _stack_end, "Heap overlaps stack")
 ASSERT(_start == ORIGIN(SRAM_CODE), "Entry point must match the RAM loader address")
+
+ASSERT((__ECC_RAM_START & 7) == 0 && (__ECC_RAM_END & 7) == 0,
+       "ECC runtime RAM must be doubleword aligned")
+ASSERT((__BSS_START & 7) == 0 && (__BSS_END & 7) == 0,
+       "ECC BSS must be doubleword aligned")
+ASSERT(__IMAGE_END <= __BSS_START, "ECC BSS overlaps downloaded data")
+ASSERT(__BSS_END <= ORIGIN(SRAM_CODE) + LENGTH(SRAM_CODE), "BSS exceeds code RAM")
+ASSERT(__ECC_RAM_END <= ORIGIN(SRAM_CODE), "ECC runtime RAM overlaps downloaded code")

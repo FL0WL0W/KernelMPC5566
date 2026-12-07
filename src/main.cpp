@@ -54,6 +54,18 @@ extern "C" int main()
 	asm("wrteei 0");
 
 	MPC55xxSystemClockService::Initialize(8000000U, 128000000U);
+
+	// BAM disables FlexCAN and returns these pads to GPIO before handoff.
+	// Own the CAN-A routing rather than inheriting it from the stock loader.
+	SIU.PCR[83U].R = 0x060CU; // CNTXA: primary function, push-pull output.
+	SIU.PCR[84U].R = 0x0500U; // CNRXA: primary function, input enabled.
+
+	// E78 companion ASIC on DSPI-D/PCS0; match the stock board pad setup.
+	SIU.PCR[98U].R = 0x0A04U;  // SCKD
+	SIU.PCR[99U].R = 0x0914U;  // SIND
+	SIU.PCR[100U].R = 0x0A14U; // SOUTD
+	SIU.PCR[106U].R = 0x0A04U; // PCSD0
+
 	MPC5xxxSPIService on20845SPI(
 		&DSPI_D,
 		ON20845Configuration,

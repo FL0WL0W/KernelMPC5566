@@ -1,7 +1,12 @@
 .section .startup, "ax"
         .globl	_start
 _start:
-		nop
+# No stack or RAM accesses before ECC initialization. BAM enables the core
+# watchdog at handoff; acknowledge both ENW and WIS immediately.
+    wrteei 0
+    lis 3, 0xC000
+    mtspr 336, 3
+    isync
 
 # Start with deterministic GPR values.
 	li	0, 0
@@ -45,26 +50,22 @@ _start:
     isync
     mtspr 512, 0
 
-# Clear all zero-initialized state before running constructors.
-bss_Init:
-    lis        9, __BSS_SIZE@h       # Load upper BSS load size (# of bytes) into R9
-    ori      9, 9, __BSS_SIZE@l       # Load lower BSS load size into R9 and compare to zero
-    cmpwi     9,0
-    beq        bss_Init_end           # Exit if size is zero (no data to initialise)
+# BAM initializes ECC for downloaded code/data only. Initialize the separate
+# runtime RAM (heap, stack and the gap between them), then BSS. The linker
+# aligns both ranges to 8 bytes and keeps them clear of initialized data.
+# NXP MPC5566 RM 14.7 / MPC5674F RM 11.7: stmw with an even register count
+# at a doubleword-aligned address generates 64-bit writes, avoiding ECC RMW.
+    lis 5, __ECC_RAM_START@h
+    ori 5, 5, __ECC_RAM_START@l
+    lis 6, __ECC_RAM_END@h
+    ori 6, 6, __ECC_RAM_END@l
+    bl InitializeECCRange
 
-    mtctr        9                     # Store no. of bytes to be moved in counter
-
-    lis        5, __BSS_START@h      # Load upper BSS address into R5 (from linker file)
-    ori      5, 5, __BSS_START@l      # Load lower BSS address into R5 (from linker file)
-    subi       5, 5, 1              # Decrement address to prepare for bss_Init_loop
-
-    lis        4, 0x0
-
-bss_Init_loop:
-    stbu       4, 1(5)              # Store zero byte into BSS at R5 and update BSS address
-    bdnz       bss_Init_loop          # Branch if more bytes to load
-
-bss_Init_end:
+    lis 5, __BSS_START@h
+    ori 5, 5, __BSS_START@l
+    lis 6, __BSS_END@h
+    ori 6, 6, __BSS_END@l
+    bl InitializeECCRange
 
 # Set up the 16-byte-aligned stack.
 	lis	1, __SP_INIT@h	# Initialize stack pointer r1 to
@@ -79,6 +80,22 @@ bss_Init_end:
 	bl	main
 KernelReturned:
 	b	KernelReturned
+
+# Stackless: r5=start, r6=end (exclusive). r30/r31 are zero from entry.
+# Service the core watchdog in every iteration, including an empty range.
+InitializeECCRange:
+    lis 7, 0xC000
+    mtspr 336, 7
+    cmplw 5, 6
+    bgelr
+InitializeECCLoop:
+    stmw 30, 0(5)
+    addi 5, 5, 8
+    mtspr 336, 7
+    cmplw 5, 6
+    blt InitializeECCLoop
+    sync
+    blr
 
 RunGlobalConstructors:
 	stwu	1, -16(1)
