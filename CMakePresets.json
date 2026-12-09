@@ -19,7 +19,8 @@
         "CMAKE_ASM_FLAGS_RELEASE": "-mcpu=e200z6",
         "CMAKE_EXE_LINKER_FLAGS_RELEASE": "-flto=full -Wl,--gc-sections -Wl,-Map,firmware.map -T\"${sourceDir}/MPC5566_RAM.ld\"",
         "CMAKE_CXX_EXTENSIONS": "OFF",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "KERNEL_VARIANTS": "E78;E39"
       }
     }
   ],

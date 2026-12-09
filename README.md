@@ -1,10 +1,44 @@
-# MPC5566 E78 RAM Kernel
+# MPC5566 E78 and E39/E39A RAM Kernels
 
-This project builds a small Book E kernel for the MPC5566 used in the E78 ECU. It is loaded through the stock bootloader, runs entirely from SRAM, and provides UDS services for reading memory and erasing/programming internal flash.
+This project builds Book E kernels for the MPC5566 used in E78 and E39/E39A ECUs. It is loaded through the stock bootloader, runs entirely from SRAM, and provides UDS services for reading memory and erasing/programming internal flash.
 
 The kernel is volatile. Resetting or power-cycling the ECU returns control to the firmware stored in flash.
 
-While running, the kernel services both the MPC core watchdog and the ON20845-007 companion watchdog.
+While running, each kernel services the MPC core watchdog and its selected
+external watchdog. Main calls `InitializeWatchdog()` once after clock setup and
+`FeedWatchdog()` on every loop pass. The shared implementation polls SPI work
+and keeps the existing timebase feed interval (`0x61A80` ticks).
+
+## Build variants
+
+The release preset builds both variants automatically:
+
+```bash
+cmake --preset MPC5566-Release
+cmake --build --preset MPC5566-Release --parallel
+python3 scripts/verify-startup.py build/MPC5566-Release/firmware.elf
+python3 scripts/verify-startup.py build/MPC5566-Release/E39/firmware.elf
+python3 scripts/test-watchdogs.py
+```
+
+E78 artifacts retain their existing paths, including
+`build/MPC5566-Release/Kernel-E78.bin`. The shared E39/E39A image is
+`build/MPC5566-Release/E39/Kernel-E39.bin`. Each variant also has its own ELF,
+HEX and map file. To select one variant, configure with
+`-DKERNEL_VARIANTS=E78` or `-DKERNEL_VARIANTS=E39`; `E39A` aliases `E39`.
+CMake defines `ECU_E78` or `ECU_E39` and compiles only that board's watchdog.
+
+`src/WatchdogE78.cpp` owns DSPI-D/PCS0 pad routing and SPI initialization,
+using the existing ON20845-007 driver and its alternating three-word transfers.
+`src/WatchdogE39.cpp` follows the downloaded `Kernel-E39.bin`: DSPI-A/PCS1,
+CTAR1, separate CS transactions for each 16-bit word, an initial zero-word read
+to select `D401, DC00` or `DE01, D600`, and odd parity in bit 11.
+
+The E39 implementation preserves the bootloader's DSPI-A MCR, CTAR1 and pad
+settings. It therefore requires a bootloader handoff with those configured;
+it does not establish support for an unconfigured BAM handoff. E39A currently
+selects the same implementation based on the requested shared variant; a
+separate E39A reference kernel and hardware validation remain outstanding.
 
 ## SRAM initialization at entry
 
