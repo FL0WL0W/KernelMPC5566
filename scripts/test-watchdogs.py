@@ -7,32 +7,56 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
-E39_PERIPHERAL = r'''
+E39_SPI = r'''
 #pragma once
+#include <cassert>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <utility>
 #include <vector>
-inline std::vector<std::uint32_t> transmitted, clears;
-inline std::uint32_t response, polls, delay;
-inline bool timeout;
-struct Register {
-    int kind;
-    std::uint32_t value = 0;
-    void operator=(std::uint32_t word) {
-        value = word;
-        if (kind == 0) { clears.push_back(word); polls = 0; }
-        if (kind == 1) transmitted.push_back(word);
+
+namespace MPC5xxx {
+enum class SPIClockPolarity { IdleLow };
+enum class SPIClockPhase { CaptureOnTrailingEdge };
+struct MPC5xxxSPIServiceConfiguration {
+    unsigned chipSelect, speed, bits;
+    SPIClockPolarity polarity;
+    SPIClockPhase phase;
+    unsigned setup, hold, delay;
+    bool lsbFirst, activeHigh;
+};
+inline struct { struct { std::uint16_t R; } PCR[128]; } SIU;
+inline int DSPI_A;
+inline std::vector<std::uint16_t> transmitted;
+inline std::uint8_t response;
+inline std::uint8_t* receive;
+inline std::function<void()> complete;
+class MPC5xxxSPIService {
+public:
+    MPC5xxxSPIService(int* dspi, MPC5xxxSPIServiceConfiguration config,
+                      unsigned priority, std::size_t stagingBufferSize) {
+        assert(dspi == &DSPI_A && config.chipSelect == 1 && config.bits == 16 && !config.activeHigh);
+        assert(config.speed == 500000 && priority == 0 && stagingBufferSize == 0);
     }
-    operator std::uint32_t() const {
-        if (kind == 0) { ++polls; return !timeout && polls > delay ? 0x20000U : 0U; }
-        if (kind == 2) return response;
-        return value;
+    bool Ready() { return true; }
+    bool Transfer(const std::uint8_t* tx, std::uint8_t* rx, std::size_t size,
+                  std::function<void()> callback) {
+        assert(size == 2 && !complete);
+        transmitted.push_back((tx[0] << 8) | tx[1]);
+        receive = rx;
+        complete = std::move(callback);
+        return true;
+    }
+    static void Service(int* dspi) {
+        assert(dspi == &DSPI_A);
+        if (!complete) return;
+        if (receive) receive[0] = response;
+        auto callback = std::exchange(complete, {});
+        callback();
     }
 };
-struct PeripheralRegister { Register R; };
-struct Peripheral {
-    PeripheralRegister SR{{0}}, PUSHR{{1}}, POPR{{2}}, RSER{{3}};
-};
-inline Peripheral DSPI_A;
+}
 '''
 
 E39_TEST = r'''
@@ -40,27 +64,34 @@ E39_TEST = r'''
 #include <cassert>
 int main() {
     for (bool high : {false, true}) {
-        transmitted.clear(); clears.clear();
-        response = high ? 0x8000U : 0U;
-        delay = 3; timeout = false;
-        DSPI_A.RSER.R.value = 0xFFFFFFFFU;
+        transmitted.clear();
+        commandBase = 0;
+        response = high ? 0x80U : 0U;
         InitializeExternalWatchdog();
-        assert(DSPI_A.RSER.R.value == 0U);
-        assert(transmitted == std::vector<std::uint32_t>{0x10020000U});
+        assert(SIU.PCR[93].R == 0x0604U);
+        assert(SIU.PCR[94].R == 0x0504U);
+        assert(SIU.PCR[95].R == 0x0604U);
+        assert(SIU.PCR[97].R == 0x0604U);
+        FeedExternalWatchdog();
+        assert((transmitted == std::vector<std::uint16_t>{0U}));
+        PollExternalWatchdog();
+
+        const std::uint16_t first = high ? 0xDE01U : 0xD401U;
+        const std::uint16_t second = high ? 0xD600U : 0xDC00U;
         FeedExternalWatchdog();
         FeedExternalWatchdog();
-        const std::uint32_t first = high ? 0x1002DE01U : 0x1002D401U;
-        const std::uint32_t second = high ? 0x1002D600U : 0x1002DC00U;
-        assert((transmitted == std::vector<std::uint32_t>{
-            0x10020000U, first, second, first, second}));
-        assert((clears == std::vector<std::uint32_t>{
-            0xFFFF0000U, 0x20000U, 0x20000U, 0x20000U, 0x20000U, 0x20000U}));
+        assert((transmitted == std::vector<std::uint16_t>{0U, first}));
+        PollExternalWatchdog();
+        FeedExternalWatchdog();
+        assert((transmitted == std::vector<std::uint16_t>{0U, first, second}));
+        PollExternalWatchdog();
+
+        FeedExternalWatchdog();
+        PollExternalWatchdog();
+        PollExternalWatchdog();
+        assert((transmitted == std::vector<std::uint16_t>{
+            0U, first, second, first, second}));
     }
-    // The reference kernel bounds its polling even if no response arrives.
-    timeout = true;
-    FeedExternalWatchdog();
-    assert(polls == 0x8000U);
-    assert(transmitted.size() == 7U);
 }
 '''
 
@@ -116,7 +147,7 @@ int main() {
 def main():
     with tempfile.TemporaryDirectory(prefix="mpc5566-watchdogs-") as directory:
         directory = Path(directory)
-        (directory / "MPC5xxx.h").write_text(E39_PERIPHERAL)
+        (directory / "MPC5xxxSPIService.h").write_text(E39_SPI)
         for name, source, extra in (
             ("E39", E39_TEST, []),
             ("E78", E78_TEST, [ROOT / "src/ON20845-007Device.cpp"]),

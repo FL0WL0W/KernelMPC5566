@@ -59,9 +59,12 @@ namespace E78
 		{
 			NeedsHash,
 			AwaitingRewrite,
+			ErasedAwaitingRewrite,
 			Valid,
 		};
 
+		const UDSMemoryRegion* const _readRegions;
+		const std::size_t _readRegionCount;
 		Operation _operation = Operation::Idle;
 		EmbeddedIOServices::ICommunicationService *_sendService;
 		Kernel::SHA256 _sha256;
@@ -107,6 +110,7 @@ namespace E78
 		void ServiceInventory();
 		void StartHash(std::uint8_t block);
 		void ServiceHash();
+		bool FindReadSpan(std::uint32_t start, std::uint32_t& end) const;
 		void ServiceBackgroundHash();
 		void CancelHash(std::uint8_t block);
 		void MarkProgramResult(bool successful);
@@ -120,6 +124,11 @@ namespace E78
 		void RestoreFlashController();
 
 	public:
+		MPC5566FlashService(const UDSMemoryRegion* readRegions, std::size_t readRegionCount)
+			: _readRegions(readRegions), _readRegionCount(readRegionCount)
+		{
+		}
+
 		bool HandleRoutineControl(
 			std::uint8_t subFunction,
 			std::uint16_t routineIdentifier,

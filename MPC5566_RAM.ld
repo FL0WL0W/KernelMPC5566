@@ -1,18 +1,25 @@
 ENTRY(_start)
 
-__HEAP_SIZE = 24000;
-__STACK_SIZE = 16000;
+__E39_LAYOUT = DEFINED(E39_RAM_LAYOUT);
+__HEAP_SIZE = __E39_LAYOUT ? 0x67E0 : 24000;
+__STACK_SIZE = __E39_LAYOUT ? 24K : 16000;
 
 MEMORY
 {
-    /* Preserve the stock loader's entry address and existing RAM allocation. */
-    SRAM_CODE (rwx) : ORIGIN = 0x40014000, LENGTH = 48K
-    SRAM      (rw)  : ORIGIN = 0x40008000, LENGTH = 48K
+    SRAM_CODE  (rwx) : ORIGIN = __E39_LAYOUT ? 0x40008000 : 0x40014000,
+                       LENGTH = __E39_LAYOUT ? 44K : 48K
+    SRAM_HEAP  (rw)  : ORIGIN = __E39_LAYOUT ? 0x40000000 : 0x40008000,
+                       LENGTH = __HEAP_SIZE
+    SRAM_STACK (rw)  : ORIGIN = (__E39_LAYOUT ? 0x40019000 : 0x40014000) - __STACK_SIZE,
+                       LENGTH = __STACK_SIZE
 }
 
-/* Initialize only kernel-owned RAM; retain stock-loader state elsewhere. */
-__ECC_RAM_START = ORIGIN(SRAM);
-__ECC_RAM_END = ORIGIN(SRAM) + LENGTH(SRAM);
+/* E78 initializes its contiguous runtime region. Keep E39's heap below
+   the stock CAN/session state and its stack below the warm-entry work area. */
+__ECC_RAM_START = __E39_LAYOUT ? ORIGIN(SRAM_STACK) : ORIGIN(SRAM_HEAP);
+__ECC_RAM_END = ORIGIN(SRAM_STACK) + LENGTH(SRAM_STACK);
+__ECC_HEAP_START = __E39_LAYOUT ? ORIGIN(SRAM_HEAP) : 0;
+__ECC_HEAP_END = __ECC_HEAP_START + (__E39_LAYOUT ? LENGTH(SRAM_HEAP) : 0);
 
 SECTIONS
 {
@@ -24,6 +31,8 @@ SECTIONS
     .text : ALIGN(4)
     {
         *(.text .text.* .text_booke)
+        . = ALIGN(16);
+        KEEP(*(.ivor_handlers .ivor_handlers.*))
     } > SRAM_CODE
 
     .preinit_array : ALIGN(4)
@@ -69,14 +78,14 @@ SECTIONS
         __HEAP = .;
         . += __HEAP_SIZE;
         __HEAP_END = .;
-    } > SRAM
+    } > SRAM_HEAP
 
-    .stack ORIGIN(SRAM) + LENGTH(SRAM) - __STACK_SIZE (NOLOAD) :
+    .stack (NOLOAD) :
     {
         _stack_end = .;
         . += __STACK_SIZE;
         __SP_INIT = .;
-    } > SRAM
+    } > SRAM_STACK
 
     /* Startup runs constructors explicitly; the kernel never tears down. */
     /DISCARD/ :
@@ -87,7 +96,7 @@ SECTIONS
     }
 }
 
-ASSERT(__HEAP_END <= _stack_end, "Heap overlaps stack")
+ASSERT(__HEAP_END <= _stack_end || __SP_INIT <= __HEAP, "Heap overlaps stack")
 ASSERT(_start == ORIGIN(SRAM_CODE), "Entry point must match the RAM loader address")
 
 ASSERT((__ECC_RAM_START & 7) == 0 && (__ECC_RAM_END & 7) == 0,
@@ -96,4 +105,8 @@ ASSERT((__BSS_START & 7) == 0 && (__BSS_END & 7) == 0,
        "ECC BSS must be doubleword aligned")
 ASSERT(__IMAGE_END <= __BSS_START, "ECC BSS overlaps downloaded data")
 ASSERT(__BSS_END <= ORIGIN(SRAM_CODE) + LENGTH(SRAM_CODE), "BSS exceeds code RAM")
-ASSERT(__ECC_RAM_END <= ORIGIN(SRAM_CODE), "ECC runtime RAM overlaps downloaded code")
+ASSERT(__ECC_RAM_END <= ORIGIN(SRAM_CODE) || __BSS_END <= __ECC_RAM_START,
+       "ECC runtime RAM overlaps downloaded code or BSS")
+ASSERT((__ECC_HEAP_START & 7) == 0 && (__ECC_HEAP_END & 7) == 0,
+       "ECC heap RAM must be doubleword aligned")
+ASSERT(!__E39_LAYOUT || __ECC_HEAP_END <= ORIGIN(SRAM_CODE), "ECC heap overlaps E39 code")

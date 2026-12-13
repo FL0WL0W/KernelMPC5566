@@ -2,6 +2,7 @@
 
 #include "MPC5xxx.h"
 
+#include <algorithm>
 #include <new>
 
 namespace
@@ -54,21 +55,6 @@ namespace
 
 	static_assert(sizeof(FlashBlocks) / sizeof(FlashBlocks[0]) == 28U,
 		"The MPC5566 has 28 main-array flash blocks");
-
-	// These two factory/reserved ranges may have no valid ECC syndrome. Any
-	// CPU read can raise a machine-check exception, so represent them as erased
-	// bytes in the client-visible block hash without touching the flash bus.
-	constexpr std::uint32_t InvalidECCRegion1 = 0x00003FE0U;
-	constexpr std::uint32_t InvalidECCRegion2 = 0x0001FFE0U;
-	constexpr std::uint32_t InvalidECCRegionLength = 0x20U;
-
-	bool HasInvalidECC(std::uint32_t address)
-	{
-		return (address >= InvalidECCRegion1 &&
-			address < InvalidECCRegion1 + InvalidECCRegionLength) ||
-			(address >= InvalidECCRegion2 &&
-			 address < InvalidECCRegion2 + InvalidECCRegionLength);
-	}
 
 	void WriteBigEndian32(std::uint8_t* destination, std::uint32_t value)
 	{
@@ -215,7 +201,8 @@ namespace E78
 		_inventoryActive = true;
 		for (std::size_t block = 0U; block < BlockCount; ++block)
 		{
-			if (_cacheStatus[block] == CacheStatus::AwaitingRewrite)
+			if (_cacheStatus[block] == CacheStatus::AwaitingRewrite ||
+				_cacheStatus[block] == CacheStatus::ErasedAwaitingRewrite)
 				_cacheStatus[block] = CacheStatus::NeedsHash;
 		}
 		SendPending();
@@ -258,6 +245,25 @@ namespace E78
 		_sha256.Reset();
 	}
 
+	// Limit the span to the next readable/unreadable boundary in the UDS map.
+	bool MPC5566FlashService::FindReadSpan(std::uint32_t start, std::uint32_t& end) const
+	{
+		std::uint32_t nextRegion = end;
+		for (std::size_t i = 0U; i < _readRegionCount; ++i)
+		{
+			const UDSMemoryRegion& region = _readRegions[i];
+			if (start < region.Address)
+				nextRegion = std::min(nextRegion, region.Address);
+			else if (start - region.Address < region.Length)
+			{
+				end = start + std::min(end - start, region.Length - (start - region.Address));
+				return true;
+			}
+		}
+		end = nextRegion;
+		return false;
+	}
+
 	void MPC5566FlashService::ServiceHash()
 	{
 		const FlashBlock& block = FlashBlocks[_hashBlockIndex];
@@ -268,23 +274,19 @@ namespace E78
 		const std::uint32_t end = cursor + count;
 		while (cursor < end)
 		{
-			if (HasInvalidECC(cursor))
+			std::uint32_t spanEnd = end;
+			if (FindReadSpan(cursor, spanEnd))
 			{
-				const std::uint8_t erased = 0xFFU;
-				_sha256.Update(&erased, 1U);
-				++cursor;
-				continue;
+				_sha256.Update(reinterpret_cast<const volatile std::uint8_t*>(cursor), spanEnd - cursor);
 			}
-
-			std::uint32_t directEnd = end;
-			if (cursor < InvalidECCRegion1 && InvalidECCRegion1 < directEnd)
-				directEnd = InvalidECCRegion1;
-			if (cursor < InvalidECCRegion2 && InvalidECCRegion2 < directEnd)
-				directEnd = InvalidECCRegion2;
-			_sha256.Update(
-				reinterpret_cast<const volatile std::uint8_t*>(cursor),
-				directEnd - cursor);
-			cursor = directEnd;
+			else
+			{
+				// Match UDS reads by hashing erased bytes for gaps in the read map.
+				const std::uint8_t erased = 0xFFU;
+				for (; cursor < spanEnd; ++cursor)
+					_sha256.Update(&erased, 1U);
+			}
+			cursor = spanEnd;
 		}
 		_hashOffset += count;
 		if (_hashOffset != block.Length)
@@ -388,16 +390,9 @@ namespace E78
 		RestoreFlashController();
 
 		CancelHash(_blockIndex);
-		if (successful)
-		{
-			_cacheStatus[_blockIndex] = CacheStatus::AwaitingRewrite;
-			_rewriteThrough[_blockIndex] = FlashBlocks[_blockIndex].Address;
-		}
-		else
-		{
-			_cacheStatus[_blockIndex] = CacheStatus::AwaitingRewrite;
-			_rewriteThrough[_blockIndex] = FlashBlocks[_blockIndex].Address;
-		}
+		_cacheStatus[_blockIndex] = successful
+			? CacheStatus::ErasedAwaitingRewrite : CacheStatus::AwaitingRewrite;
+		_rewriteThrough[_blockIndex] = FlashBlocks[_blockIndex].Address;
 
 		CompleteQueuedErase(
 			successful ? EraseStatus::Successful : EraseStatus::Failed);
@@ -473,6 +468,14 @@ namespace E78
 			return;
 		}
 
+		const std::size_t blockIndex = static_cast<std::size_t>(block - FlashBlocks);
+		if (_cacheStatus[blockIndex] == CacheStatus::ErasedAwaitingRewrite &&
+			_activeProgram.Address != _rewriteThrough[blockIndex])
+		{
+			// A nonsequential write breaks the guarantee that the rest is erased.
+			_cacheStatus[blockIndex] = CacheStatus::AwaitingRewrite;
+		}
+
 		_savedBIUCR = FLASH.BIUCR.R;
 		_savedLMLR = FLASH.LMLR.R;
 		_savedSLMLR = FLASH.SLMLR.R;
@@ -515,14 +518,32 @@ namespace E78
 		const std::size_t remaining = _activeProgram.Length - _programOffset;
 		const std::size_t pageLength = remaining < pageEndAddress - address
 			? remaining : pageEndAddress - address;
+		const std::size_t blockIndex = FindFlashBlockIndex(address, pageLength);
+		const bool blockKnownErased = _cacheStatus[blockIndex] == CacheStatus::ErasedAwaitingRewrite;
 		std::uint8_t programMask = 0U;
 
 		for (std::size_t offset = 0U; offset < pageLength; offset += 8U)
 		{
-			const volatile std::uint8_t* const current =
-				reinterpret_cast<const volatile std::uint8_t*>(address + offset);
+			const std::uint32_t wordAddress = address + offset;
 			const std::uint8_t* const desired =
 				_activeProgram.Data + _programOffset + offset;
+			const std::uint32_t wordEnd = wordAddress + 8U;
+			std::uint32_t readEnd = wordEnd;
+			if (!FindReadSpan(wordAddress, readEnd) || readEnd != wordEnd)
+			{
+				// An unreadable word can be programmed once after a confirmed erase.
+				if (std::all_of(desired, desired + 8U, [](std::uint8_t byte) { return byte == 0xFFU; }))
+					continue;
+				if (!blockKnownErased)
+				{
+					FinishProgram(false);
+					return;
+				}
+				programMask |= 1U << (offset / 8U);
+				continue;
+			}
+			const volatile std::uint8_t* const current =
+				reinterpret_cast<const volatile std::uint8_t*>(wordAddress);
 			bool equal = true;
 			bool erased = true;
 			for (std::size_t byte = 0U; byte < 8U; ++byte)
@@ -624,23 +645,19 @@ namespace E78
 			return;
 		}
 
-		if (_cacheStatus[blockIndex] != CacheStatus::AwaitingRewrite)
+		if (_cacheStatus[blockIndex] != CacheStatus::AwaitingRewrite &&
+			_cacheStatus[blockIndex] != CacheStatus::ErasedAwaitingRewrite)
 		{
 			_cacheStatus[blockIndex] = CacheStatus::AwaitingRewrite;
 			_rewriteThrough[blockIndex] = FlashBlocks[blockIndex].Address;
 		}
-		if (_cacheStatus[blockIndex] == CacheStatus::AwaitingRewrite)
-		{
-			const std::uint32_t writeStart = _activeProgram.Address;
-			const std::uint32_t writeEnd = writeStart +
-				static_cast<std::uint32_t>(_activeProgram.Length);
-			if (writeStart <= _rewriteThrough[blockIndex] &&
-				writeEnd > _rewriteThrough[blockIndex])
-				_rewriteThrough[blockIndex] = writeEnd;
-			const FlashBlock& block = FlashBlocks[blockIndex];
-			if (_rewriteThrough[blockIndex] >= block.Address + block.Length)
-				_cacheStatus[blockIndex] = CacheStatus::NeedsHash;
-		}
+		const std::uint32_t writeStart = _activeProgram.Address;
+		const std::uint32_t writeEnd = writeStart + static_cast<std::uint32_t>(_activeProgram.Length);
+		if (writeStart <= _rewriteThrough[blockIndex] && writeEnd > _rewriteThrough[blockIndex])
+			_rewriteThrough[blockIndex] = writeEnd;
+		const FlashBlock& block = FlashBlocks[blockIndex];
+		if (_rewriteThrough[blockIndex] >= block.Address + block.Length)
+			_cacheStatus[blockIndex] = CacheStatus::NeedsHash;
 	}
 
 	bool MPC5566FlashService::HandleRoutineControl(

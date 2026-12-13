@@ -30,15 +30,17 @@ CMake defines `ECU_E78` or `ECU_E39` and compiles only that board's watchdog.
 
 `src/WatchdogE78.cpp` owns DSPI-D/PCS0 pad routing and SPI initialization,
 using the existing ON20845-007 driver and its alternating three-word transfers.
-`src/WatchdogE39.cpp` follows the downloaded `Kernel-E39.bin`: DSPI-A/PCS1,
-CTAR1, separate CS transactions for each 16-bit word, an initial zero-word read
-to select `D401, DC00` or `DE01, D600`, and odd parity in bit 11.
+`src/WatchdogE39.cpp` configures DSPI-A/PCS1 for active-low chip select and
+uses the polled `MPC5xxxSPIService` for transfers. A zero-word probe selects
+`D401, DC00` or `DE01, D600`, with odd parity in bit 11. Each feed sends the
+two words in separate transactions.
 
-The E39 implementation preserves the bootloader's DSPI-A MCR, CTAR1 and pad
-settings. It therefore requires a bootloader handoff with those configured;
-it does not establish support for an unconfigured BAM handoff. E39A currently
-selects the same implementation based on the requested shared variant; a
-separate E39A reference kernel and hardware validation remain outstanding.
+The E39/E39A bench layout enters at `0x40008000`. The kernel heap uses
+`0x40000000–0x400067DF` and the stack uses `0x40013000–0x40018FFF`.
+Startup initializes these ranges separately, keeping the bootloader’s CAN
+session state and warm-entry work area outside the kernel clear. The E39 ABMY
+bootloader uses function pointers at the proposed upload address, so this
+layout is experimental and needs validation on each ECU.
 
 ## SRAM initialization at entry
 
@@ -58,7 +60,7 @@ code, so controller initialization alone cannot transmit the ready response.
 E78 also configures the DSPI-D companion-ASIC pads from the stock board setup.
 
 This permits startup after a BAM kernel-only download without transferring
-zero-filled heap/stack/BSS bytes. The entry address and RAM allocation remain
+zero-filled heap/stack/BSS bytes. The E78 entry address and RAM allocation remain
 unchanged. This change does not establish whether the external watchdog is
 enabled on a particular ECU, or its allowable download time.
 
@@ -229,10 +231,12 @@ Treat `99` as the ready indication. Do not begin flash operations until it is re
 | `0x40000000`–`0x4001FFFF` | Yes | Yes | SRAM; no erase required |
 | All other addresses | Returns `FF` | No | Memory outside a configured read region is never accessed |
 
-The following flash addresses are not accessed because they are not backed by valid ECC data. Read and upload responses substitute `FF` for every byte in these ranges:
+Reads, uploads, and block hashes substitute `FF` for gaps in the selected
+ECU’s read map. Programming uses the supplied bytes and requires a confirmed
+erase before writing non-FF data into those ranges.
 
-- `0x00003FE0`–`0x00003FFF`
-- `0x0001FFE0`–`0x0001FFFF`
+- E39/E39A uses `0x00000400`–`0x0000043F`.
+- E78 uses `0x00003FE0`–`0x00003FFF` and `0x0001FFE0`–`0x0001FFFF`.
 
 Read and upload requests may cross configured region boundaries, so the entire
 flash can be requested as one continuous range.

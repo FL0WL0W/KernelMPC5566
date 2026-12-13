@@ -147,14 +147,18 @@ class Startup:
         s = self.symbols
         runtime = (s['__ECC_RAM_START'], s['__ECC_RAM_END'])
         bss = (s['__BSS_START'], s['__BSS_END'])
-        for start, end in (runtime, bss):
+        heap = (s['__ECC_HEAP_START'], s['__ECC_HEAP_END'])
+        ranges = (runtime, bss, heap)
+        for start, end in ranges:
+            if start == end:
+                continue
             assert start % 8 == end % 8 == 0
             assert all(address in self.valid for address in range(start, end, 8))
             assert not any(self.mem[start - 0x40000000:end - 0x40000000]), 'Runtime RAM must be zero'
         start, end = s['_start'], s['__IMAGE_END']
         assert self.mem[start - 0x40000000:end - 0x40000000] == self.original[start - 0x40000000:end - 0x40000000], 'Downloaded code/data changed'
         for address, size in self.writes:
-            assert any(lo <= address and address + size <= hi for lo, hi in (runtime, bss)), 'Write outside kernel-owned RAM'
+            assert any(lo <= address and address + size <= hi for lo, hi in ranges), 'Write outside kernel-owned RAM'
         assert self.r[1] == s['__SP_INIT'] - 64
         if self.swt_keys:
             assert self.swt_keys == [0xC520, 0xD928], 'Wrong SWT unlock halfword'

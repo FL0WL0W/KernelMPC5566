@@ -51,8 +51,8 @@ _start:
     mtspr 512, 0
 
 # BAM initializes ECC for downloaded code/data only. Initialize the separate
-# runtime RAM (heap, stack and the gap between them), then BSS. The linker
-# aligns both ranges to 8 bytes and keeps them clear of initialized data.
+# runtime RAM and BSS. The linker aligns all ranges to 8 bytes and
+# keeps them clear of initialized data.
 # NXP MPC5566 RM 14.7 / MPC5674F RM 11.7: stmw with an even register count
 # at a doubleword-aligned address generates 64-bit writes, avoiding ECC RMW.
     lis 5, __ECC_RAM_START@h
@@ -60,6 +60,14 @@ _start:
     lis 6, __ECC_RAM_END@h
     ori 6, 6, __ECC_RAM_END@l
     bl InitializeECCRange
+
+#if defined(ECU_E39)
+    lis 5, __ECC_HEAP_START@h
+    ori 5, 5, __ECC_HEAP_START@l
+    lis 6, __ECC_HEAP_END@h
+    ori 6, 6, __ECC_HEAP_END@l
+    bl InitializeECCRange
+#endif
 
     lis 5, __BSS_START@h
     ori 5, 5, __BSS_START@l
