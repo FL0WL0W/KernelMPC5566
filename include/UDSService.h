@@ -70,6 +70,8 @@ namespace E78
 		std::uint8_t _lz4Buffer[MaximumLZ4BlockLength] = {};
 		std::size_t _pendingDownloadWrites = 0U;
 		bool _downloadFailed = false;
+		std::function<bool()> _requestReset;
+		bool _resetPending = false;
 
 		const UDSMemoryRegion* FindRegion(
 			const UDSMemoryRegion* regions,
@@ -130,6 +132,9 @@ namespace E78
 			UDSExitToBootloaderFunction exitToBootloader,
 			UDSRoutineControlFunction routineControl = UDSRoutineControlFunction());
 		~UDSService();
+
+		// Queue the reset response and arrange for reset after CAN completion.
+		void SetResetHandler(std::function<bool()> handler) { _requestReset = handler; }
 
 		UDSService(const UDSService&) = delete;
 		UDSService& operator=(const UDSService&) = delete;

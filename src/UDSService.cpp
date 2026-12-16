@@ -526,6 +526,7 @@ namespace E78
 			return 0U;
 		const std::uint8_t* const request =
 			static_cast<const std::uint8_t*>(data);
+		if (_resetPending) return length;
 		switch (request[0])
 		{
 		case 0x10U:
@@ -549,6 +550,32 @@ namespace E78
 				_exitToBootloader();
 			}
 			break;
+		case 0x11U:
+			if (length != 2U)
+				SendNegative(sendService, 0x11U, 0x13U);
+			else if (request[1] != 0x03U)
+				SendNegative(sendService, 0x11U, 0x12U);
+			else if (!_requestReset)
+				SendNegative(sendService, 0x11U, 0x22U);
+			else if (_pendingDownloadWrites != 0U || !_requestReset())
+				SendNegative(sendService, 0x11U, 0x21U);
+			else
+				_resetPending = true;
+			break;
+		case 0x22U:
+		{
+			if (length != 3U)
+				SendNegative(sendService, 0x22U, 0x13U);
+			else if (request[1] != 0xF1U || request[2] != 0xA0U)
+				SendNegative(sendService, 0x22U, 0x31U);
+			else
+			{
+				// Project DID F1A0 identifies a running programming kernel.
+				const std::uint8_t response[] = {0x62U, 0xF1U, 0xA0U, 'M', 'P', 'K', 1U};
+				sendService->Send(response, sizeof(response));
+			}
+			break;
+		}
 		case 0x23U:
 			HandleReadMemory(sendService, request + 1U, length - 1U);
 			break;

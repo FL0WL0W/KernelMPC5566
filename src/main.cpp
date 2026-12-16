@@ -142,7 +142,14 @@ extern "C" int main()
 				optionRecordLength,
 				sendService);
 		});
-	(void)uds;
+	bool resetAcknowledged = false;
+	uds.SetResetHandler([&] {
+		if (!flashService.Ready() || !isotp->Ready()) return false;
+		const CANData_t reply{{2U, 0x51U, 0x03U}};
+		MPC5xxxFlexCAN2Service::Instance().Send(
+			{0x7E8U, 0U}, reply, 3U, [&] { resetAcknowledged = true; });
+		return true;
+	});
 
 	const uint8_t readyResponse[] = {0x99};
 	if (isotp->Ready())
@@ -151,6 +158,13 @@ extern "C" int main()
 	while (true)
 	{
 		MPC5xxxFlexCAN2Service::PollFlexCAN(CAN_A);
+		if (resetAcknowledged)
+		{
+			asm volatile("sync" ::: "memory");
+			*reinterpret_cast<volatile std::uint32_t*>(0xc3f90010U) = 0x80000000U;
+			asm volatile("sync" ::: "memory");
+			for (;;) asm volatile("" ::: "memory");
+		}
 		FeedWatchdog();
 
 		std::uint32_t now;
