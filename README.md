@@ -1,3 +1,5 @@
+# This repository has been archived! Kernels have all been moved to https://github.com/FL0WL0W/BootloaderMPC
+
 # MPC5566 E78 and E39/E39A RAM Kernels
 
 This project builds Book E kernels for the MPC5566 used in E78 and E39/E39A ECUs. It is loaded through the stock bootloader, runs entirely from SRAM, and provides UDS services for reading memory and erasing/programming internal flash.
